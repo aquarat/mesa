@@ -281,6 +281,15 @@ driver alone cannot win much more there. Overlapping *dependent* kernels
 The charts are generated from [`readme/data.json`](readme/data.json) by
 [`readme/gen_charts.py`](readme/gen_charts.py).
 
+## Contributing
+
+Contributions to this fork are welcome: bug reports, results from other
+machines, and pull requests, including work done with AI coding assistants or
+agents (most of this fork was written that way). Please review and test what
+you submit, say in the pull request what you tested it on, and mention the AI
+tool if you used one. Mind the Asahi Linux policy in the note at the top
+before reading the code.
+
 ## Licence
 
 Mesa's licensing applies ([`docs/license.rst`](../docs/license.rst)); the
