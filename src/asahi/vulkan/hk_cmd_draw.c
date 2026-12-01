@@ -533,6 +533,39 @@ hk_pack_zls_control(struct agx_zls_control_packed *packed,
    agx_pack_zls_control(packed, z_layout, s_layout, &zls);
 }
 
+static void
+hk_decompress_spilled_attachments(struct hk_cmd_buffer *cmd)
+{
+   struct hk_rendering_state *render = &cmd->state.gfx.render;
+   unsigned layers =
+      render->view_mask ? util_last_bit(render->view_mask) : render->layer_count;
+
+   for (unsigned i = 0; i < render->color_att_count; ++i) {
+      struct hk_image_view *view = render->color_att[i].iview;
+      if (!view || !render->tilebuffer.spilled[i])
+         continue;
+
+      struct hk_image *image = container_of(view->vk.image, struct hk_image, vk);
+      unsigned plane = view->planes[0].image_plane;
+      struct ail_layout *layout = &image->planes[plane].layout;
+      unsigned level = view->vk.base_mip_level;
+      if (!ail_is_level_logically_compressed(layout, level))
+         continue;
+
+      struct libagx_decompress_images imgs = {
+         .compressed = view->planes[0].emrt_texture,
+         .uncompressed = view->planes[0].emrt_pbe,
+      };
+      struct agx_grid grid =
+         agx_3d(ail_metadata_width_tl(layout, level) * 32,
+                ail_metadata_height_tl(layout, level), layers);
+      libagx_decompress(cmd, grid, AGX_BARRIER_ALL | AGX_PREGFX, layout,
+                        view->vk.base_array_layer, level,
+                        hk_image_base_address(image, plane),
+                        hk_pool_upload(cmd, &imgs, sizeof(imgs), 64));
+   }
+}
+
 VKAPI_ATTR void VKAPI_CALL
 hk_CmdBeginRendering(VkCommandBuffer commandBuffer,
                      const VkRenderingInfo *pRenderingInfo)
@@ -782,42 +815,7 @@ hk_CmdBeginRendering(VkCommandBuffer commandBuffer,
     */
    if (agx_tilebuffer_spills(&render->tilebuffer)) {
       perf_debug(cmd, "eMRT render pass");
-
-      for (unsigned i = 0; i < render->color_att_count; ++i) {
-         struct hk_image_view *view = render->color_att[i].iview;
-         if (view) {
-            struct hk_image *image =
-               container_of(view->vk.image, struct hk_image, vk);
-
-            /* TODO: YCbCr interaction? */
-            uint8_t plane = 0;
-            uint8_t image_plane = view->planes[plane].image_plane;
-            struct ail_layout *layout = &image->planes[image_plane].layout;
-
-            if (ail_is_level_logically_compressed(layout,
-                                                  view->vk.base_mip_level)) {
-
-               perf_debug(cmd, "Decompressing in-place");
-
-               unsigned level = view->vk.base_mip_level;
-               unsigned layer = view->vk.base_array_layer;
-               uint64_t base = hk_image_base_address(image, image_plane);
-
-               struct libagx_decompress_images imgs = {
-                  .compressed = view->planes[plane].emrt_texture,
-                  .uncompressed = view->planes[plane].emrt_pbe,
-               };
-
-               struct agx_grid grid =
-                  agx_3d(ail_metadata_width_tl(layout, level) * 32,
-                         ail_metadata_height_tl(layout, level), layer_count);
-
-               libagx_decompress(cmd, grid, AGX_BARRIER_ALL | AGX_PREGFX,
-                                 layout, layer, level, base,
-                                 hk_pool_upload(cmd, &imgs, sizeof(imgs), 64));
-            }
-         }
-      }
+      hk_decompress_spilled_attachments(cmd);
    }
 
    uint32_t clear_count = 0;
@@ -1908,7 +1906,7 @@ hk_get_fast_linked_locked_fs(struct hk_device *dev, struct hk_shader *shader,
                              struct hk_fast_link_key_fs *key)
 {
    /* TODO: prolog without fs needs to work too... */
-   bool needs_prolog = key->prolog.statistics ||
+   bool needs_prolog = key->prolog.statistics || key->prolog.ordered_access ||
                        key->prolog.cull_distance_size ||
                        key->prolog.api_sample_mask != 0xff;
 
@@ -2871,6 +2869,8 @@ hk_flush_dynamic_state(struct hk_cmd_buffer *cmd, struct hk_cs *cs,
 
          .prolog.cull_distance_size = hw_vs->info.cull_distance_array_size,
          .prolog.api_sample_mask = has_sample_mask ? api_sample_mask : 0xff,
+         .prolog.ordered_access =
+            dyn->rasterization_order_access & VK_IMAGE_ASPECT_COLOR_BIT,
          .nr_samples_shaded = samples_shaded,
       };
 
@@ -2924,6 +2924,8 @@ hk_flush_dynamic_state(struct hk_cmd_buffer *cmd, struct hk_cs *cs,
 
       struct hk_rendering_state *render = &cmd->state.gfx.render;
       for (uint32_t i = 0; i < render->color_att_count; i++) {
+         if (render->tilebuffer.spilled[i])
+            key.epilog.spill_mask |= BITFIELD_BIT(i);
          key.epilog.rt_formats[i] =
             hk_format_to_pipe_format(render->color_att[i].vk_format);
 
@@ -3328,6 +3330,45 @@ hk_handle_passthrough_gs(struct hk_cmd_buffer *cmd, struct agx_draw draw)
    hk_cmd_bind_graphics_shader(cmd, MESA_SHADER_GEOMETRY, gs);
 }
 
+static void
+hk_enable_ordered_color_access(struct hk_cmd_buffer *cmd)
+{
+   struct hk_rendering_state *render = &cmd->state.gfx.render;
+   bool spill = false;
+   for (unsigned i = 0; i < render->color_att_count; ++i)
+      spill |= render->color_att[i].iview && !render->tilebuffer.spilled[i];
+
+   if (!spill)
+      return;
+
+   /* Input attachments use texture reads, not tilebuffer reads. Publish any
+    * earlier colour writes before switching to the interlocked eMRT path.
+    * The partial EOT preserves attachments even with STORE_OP_DONT_CARE.
+    */
+   hk_cmd_buffer_end_graphics(cmd);
+
+   for (unsigned i = 0; i < render->color_att_count; ++i)
+      render->tilebuffer.spilled[i] = render->color_att[i].iview != NULL;
+
+   hk_cmd_buffer_cross_dep(cmd);
+   hk_decompress_spilled_attachments(cmd);
+
+   /* Spilled attachments need neither background loads nor EOT stores.
+    * Keep this representation through the rest of the rendering instance,
+    * including subsequent draws that do not request ordered access.
+    */
+   VkRenderingAttachmentInfo attachments[HK_MAX_RTS] = {0};
+   VkRenderingInfo info = {
+      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+      .pColorAttachments = attachments,
+   };
+   render->cr.bg.main = render->cr.bg.partial =
+      hk_build_bg_eot(cmd, &info, false, true, false);
+   render->cr.eot.main = render->cr.eot.partial =
+      hk_build_bg_eot(cmd, &info, true, true, false);
+   hk_cmd_buffer_dirty_render_pass(cmd);
+}
+
 static struct hk_cs *
 hk_flush_gfx_state(struct hk_cmd_buffer *cmd, uint32_t draw_id,
                    struct agx_draw draw)
@@ -3336,9 +3377,13 @@ hk_flush_gfx_state(struct hk_cmd_buffer *cmd, uint32_t draw_id,
    struct hk_graphics_state *gfx = &cmd->state.gfx;
    struct hk_descriptor_state *desc = &gfx->descriptors;
 
-   struct hk_cs *cs = hk_cmd_buffer_get_cs(cmd, false /* compute */);
    const struct vk_dynamic_graphics_state *dyn =
       &cmd->vk.dynamic_graphics_state;
+
+   if (dyn->rasterization_order_access & VK_IMAGE_ASPECT_COLOR_BIT)
+      hk_enable_ordered_color_access(cmd);
+
+   struct hk_cs *cs = hk_cmd_buffer_get_cs(cmd, false /* compute */);
 
    if (!cs)
       return NULL;

@@ -164,6 +164,7 @@ hk_get_device_extensions(const struct hk_instance *instance,
       .EXT_extended_dynamic_state3 = true,
       .EXT_external_memory_dma_buf = true,
       .EXT_fragment_shader_interlock = true,
+      .EXT_rasterization_order_attachment_access = true,
       .EXT_global_priority = true,
       .EXT_global_priority_query = true,
       .EXT_graphics_pipeline_library = true,
@@ -568,6 +569,11 @@ hk_get_device_features(
       .fragmentShaderSampleInterlock = true,
       .fragmentShaderPixelInterlock = false,
       .fragmentShaderShadingRateInterlock = false,
+
+      /* VK_EXT_rasterization_order_attachment_access */
+      .rasterizationOrderColorAttachmentAccess = true,
+      .rasterizationOrderDepthAttachmentAccess = false,
+      .rasterizationOrderStencilAttachmentAccess = false,
 
       /* VK_EXT_graphics_pipeline_library */
       .graphicsPipelineLibrary = true,

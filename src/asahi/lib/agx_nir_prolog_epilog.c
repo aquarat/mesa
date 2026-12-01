@@ -426,6 +426,9 @@ agx_nir_fs_epilog(nir_builder *b, const void *key_)
    if (key->force_small_tile)
       tib.tile_size = 16 * 16;
 
+   u_foreach_bit(rt, key->spill_mask)
+      tib.spilled[rt] = true;
+
    bool force_translucent = false;
    nir_lower_blend_options opts = {
       .scalar_blend_const = true,
@@ -746,6 +749,14 @@ agx_nir_fs_prolog(nir_builder *b, const void *key_)
    const struct agx_fs_prolog_key *key = key_;
    b->shader->info.stage = MESA_SHADER_FRAGMENT;
    b->shader->info.name = "FS prolog";
+
+   if (key->ordered_access) {
+      /* The epilog's eMRT stores and PBE fence complete before the hardware
+       * releases this fragment's pixel fence at thread termination.
+       */
+      nir_begin_invocation_interlock(b);
+      b->shader->info.fs.uses_fbfetch_output = true;
+   }
 
    /* First, insert code for any emulated features */
    if (key->api_sample_mask != 0xff) {

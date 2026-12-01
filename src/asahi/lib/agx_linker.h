@@ -94,6 +94,9 @@ struct agx_fs_prolog_key {
    /* If we discard, whether we need to run Z/S tests */
    bool run_zs_tests;
 
+   /* Wait for older overlapping fragments before the main shader reads. */
+   bool ordered_access;
+
    /* If we emulate cull distance, the base offset for our allocated coefficient
     * registers so we don't interfere with the main shader.
     */
@@ -257,6 +260,9 @@ struct agx_fs_epilog_key {
    enum pipe_format rt_formats[8];
    uint8_t nr_samples;
    bool force_small_tile;
+
+   /* Additional render targets kept in memory for ordered input attachments. */
+   uint8_t spill_mask;
 };
 
 void agx_nir_vs_prolog(struct nir_builder *b, const void *key_);
