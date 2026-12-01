@@ -826,11 +826,11 @@ impl MemBase {
             return false;
         }
 
-        if bit_check(flags, CL_MEM_HOST_WRITE_ONLY | CL_MEM_HOST_NO_ACCESS) {
+        if flags.are_any_bits_set(CL_MEM_HOST_WRITE_ONLY | CL_MEM_HOST_NO_ACCESS) {
             return false;
         }
 
-        bit_check(flags, CL_MEM_HOST_READ_ONLY) || !bit_check(flags, CL_MEM_READ_ONLY)
+        flags.are_any_bits_set(CL_MEM_HOST_READ_ONLY) || flags.are_no_bits_set(CL_MEM_READ_ONLY)
     }
 
     pub fn new_buffer(
