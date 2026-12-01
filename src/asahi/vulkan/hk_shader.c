@@ -2235,6 +2235,22 @@ static const struct vk_shader_ops hk_shader_ops = {
       hk_shader_get_executable_internal_representations,
 };
 
+static void
+hk_cmd_set_dynamic_graphics_state(struct vk_command_buffer *vk_cmd,
+                                  const struct vk_dynamic_graphics_state *state)
+{
+   struct hk_cmd_buffer *cmd = container_of(vk_cmd, struct hk_cmd_buffer, vk);
+
+   /* This static pipeline state changes the prolog even when both pipelines
+    * share the same compiled fragment shader and all dynamic state agrees.
+    */
+   if (vk_cmd->dynamic_graphics_state.rasterization_order_access !=
+       state->rasterization_order_access)
+      cmd->state.gfx.shaders_dirty |= BITFIELD_BIT(MESA_SHADER_FRAGMENT);
+
+   vk_cmd_set_dynamic_graphics_state(vk_cmd, state);
+}
+
 const struct vk_device_shader_ops hk_device_shader_ops = {
    .get_nir_options = hk_get_nir_options,
    .get_spirv_options = hk_get_spirv_options,
@@ -2242,7 +2258,7 @@ const struct vk_device_shader_ops hk_device_shader_ops = {
    .hash_state = hk_hash_graphics_state,
    .compile = hk_compile_shaders,
    .deserialize = hk_deserialize_api_shader,
-   .cmd_set_dynamic_graphics_state = vk_cmd_set_dynamic_graphics_state,
+   .cmd_set_dynamic_graphics_state = hk_cmd_set_dynamic_graphics_state,
    .cmd_bind_shaders = hk_cmd_bind_shaders,
 };
 
